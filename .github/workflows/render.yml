@@ -1,0 +1,142 @@
+name: render
+run-name: r-${{ inputs.job }}
+on:
+  workflow_dispatch:
+    inputs:
+      job: { description: id, required: true }
+      total: { description: frames, required: true, default: '0' }
+      shards: { description: shards, required: true, default: '20' }
+      mode: { description: render or selftest, required: true, default: render }
+permissions:
+  contents: write
+env:
+  RENDER_KEY: ${{ secrets.RENDER_KEY }}
+  ENC: openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:RENDER_KEY
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, math
+          T = max(1, int("${{ inputs.total }}")); S = max(1, min(int("${{ inputs.shards }}"), T))
+          c = math.ceil(T / S); out = []
+          for i in range(S):
+              a = i * c; b = min(T - 1, a + c - 1)
+              if a <= b: out.append({"i": i, "a": a, "b": b})
+          print("matrix=" + json.dumps(out))
+          PY
+
+  render:
+    needs: plan
+    if: inputs.mode == 'render'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        s: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "job-${{ inputs.job }}" }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: unpack
+        run: |
+          mkdir w && $ENC -d -in bundle.enc | tar xz -C w
+          git clone --depth 1 -q https://github.com/julestheguy/jules-assets.git /tmp/jules-assets
+          P=$(find /tmp/jules-assets -type f \( -iname '*.glb' -o -iname '*.gltf' \) -size -2k | head -1)
+          if [ -n "$P" ] && head -c 40 "$P" | grep -q git-lfs; then git -C /tmp/jules-assets lfs pull; fi
+          ln -sfn /tmp/jules-assets w/web/repo
+      - name: browser
+        working-directory: w
+        run: |
+          npm init -y > /dev/null
+          npm i --silent playwright@1.63.0
+          npx playwright install --with-deps chromium > /dev/null 2>&1
+      - name: render frames
+        working-directory: w
+        run: |
+          A=${{ matrix.s.a }}; B=${{ matrix.s.b }}; H=$(( (B - A + 2) / 2 )); M=$((A + H - 1))
+          mkdir -p frames
+          run() { for t in $(seq 1 30); do RESUME=1 node render.mjs frames "$1" 1 >> "r_$2.log" 2>&1 && break; sleep 2; done; }
+          run "$A-$M" 0 &
+          if [ $((M + 1)) -le $B ]; then run "$((M + 1))-$B" 1 & fi
+          wait
+          N=$(ls frames | wc -l); echo "rendered $N of $((B - A + 1))"
+          if [ "$N" -ne $((B - A + 1)) ]; then grep -h '^ERR' r_*.log | cut -c1-200 | head -3 || true; exit 1; fi
+          tar cf - frames | $ENC -out "../shard-${{ matrix.s.i }}.enc"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: s${{ matrix.s.i }}
+          path: shard-${{ matrix.s.i }}.enc
+          retention-days: 1
+          compression-level: 0
+
+  encode:
+    needs: render
+    if: inputs.mode == 'render'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "job-${{ inputs.job }}" }
+      - uses: actions/download-artifact@v4
+        with: { path: arts, merge-multiple: true }
+      - name: unpack
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg python3-numpy python3-pil > /dev/null
+          mkdir w && $ENC -d -in bundle.enc | tar xz -C w
+          cd w; for f in ../arts/shard-*.enc; do $ENC -d -in "$f" | tar x; done
+      - name: encode and master
+        working-directory: w
+        run: |
+          mkdir -p out
+          TOTAL=$(python3 -c "import json;print(json.load(open('work/phrases.json'))['frames'])"); LAST=$((TOTAL - 1))
+          N=$(ls frames | wc -l); [ "$N" -eq "$TOTAL" ] || { echo "frames $N of $TOTAL"; exit 1; }
+          printf 'K=$1; A=$((K*1000)); B=$((A+999)); [ $B -gt $LAST ] && B=$LAST\npython3 final.py --frames frames --crf 12 --first $A --last $B --out work/c$K.mp4 > work/enc_$K.log 2>&1\n' > chunk.sh
+          export LAST
+          seq 0 $((LAST / 1000)) | xargs -P4 -I{} bash chunk.sh {}
+          : > work/list.txt; for i in $(seq 0 $((LAST / 1000))); do echo "file 'c$i.mp4'" >> work/list.txt; done
+          ffmpeg -v error -y -f concat -safe 0 -i work/list.txt -c copy work/video.mp4
+          python3 - <<'PY'
+          import json, subprocess
+          d = float(subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', 'work/video.mp4']))
+          v = json.load(open('work/phrases.json'))['duration']; assert abs(d - v) < 0.12, (d, v); print('video duration ok', round(d, 2))
+          PY
+          bash finish.sh short
+          tar cf - -C out short.mp4 qa_sheet.jpg | $ENC -out ../result.enc
+      - name: release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create "out-${{ inputs.job }}" result.enc --repo "${{ github.repository }}" --title r --notes ""
+
+  selftest:
+    needs: plan
+    if: inputs.mode == 'selftest'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "job-${{ inputs.job }}" }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: check
+        run: |
+          mkdir w && $ENC -d -in bundle.enc | tar xz -C w
+          git clone --depth 1 -q https://github.com/julestheguy/jules-assets.git /tmp/jules-assets
+          sudo apt-get update -qq; sudo apt-get install -y -qq ffmpeg python3-numpy python3-pil > /dev/null
+          cd w; npm init -y > /dev/null; npm i --silent playwright@1.63.0
+          npx playwright install --with-deps chromium > /dev/null 2>&1
+          printf "import { chromium } from 'playwright';\nconst b = await chromium.launch({ args: ['--use-angle=swiftshader','--enable-unsafe-swiftshader','--ignore-gpu-blocklist'] });\nconst p = await b.newPage();\nconsole.log(await p.evaluate(() => { const g = document.createElement('canvas').getContext('webgl2'); return g ? g.getParameter(g.VERSION) : 'NO WEBGL'; }));\nawait b.close();\n" > t.mjs
+          {
+            cat web/ok.txt
+            echo "webgl: $(node t.mjs 2>&1 | tail -1)"
+            echo "node $(node -v) | $(ffmpeg -version | head -1 | cut -c1-20) | cpus $(nproc) | assets $(ls /tmp/jules-assets | wc -l) entries"
+            python3 -c "import numpy, PIL; print('numpy', numpy.__version__, 'PIL', PIL.__version__)"
+          } > ../ok.txt
+          cd ..; tar cf - ok.txt | $ENC -out result.enc
+      - name: release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create "out-${{ inputs.job }}" result.enc --repo "${{ github.repository }}" --title r --notes ""
