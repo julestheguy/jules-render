@@ -11,6 +11,7 @@ permissions:
   contents: write
 env:
   RENDER_KEY: ${{ secrets.RENDER_KEY }}
+  ASSETS_TOKEN: ${{ secrets.ASSETS_TOKEN }}
   ENC: openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:RENDER_KEY
 
 jobs:
@@ -47,9 +48,9 @@ jobs:
       - name: unpack
         run: |
           mkdir w && $ENC -d -in bundle.enc | tar xz -C w
-          git clone --depth 1 -q https://github.com/julestheguy/jules-assets.git /tmp/jules-assets
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$ASSETS_TOKEN" | base64 -w0)" clone --depth 1 -q https://github.com/julestheguy/jules-assets.git /tmp/jules-assets
           P=$(find /tmp/jules-assets -type f \( -iname '*.glb' -o -iname '*.gltf' \) -size -2k | head -1)
-          if [ -n "$P" ] && head -c 40 "$P" | grep -q git-lfs; then git -C /tmp/jules-assets lfs pull; fi
+          if [ -n "$P" ] && head -c 40 "$P" | grep -q git-lfs; then git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$ASSETS_TOKEN" | base64 -w0)" -C /tmp/jules-assets lfs pull; fi
           ln -sfn /tmp/jules-assets w/web/repo
       - name: browser
         working-directory: w
@@ -125,7 +126,7 @@ jobs:
       - name: check
         run: |
           mkdir w && $ENC -d -in bundle.enc | tar xz -C w
-          git clone --depth 1 -q https://github.com/julestheguy/jules-assets.git /tmp/jules-assets
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$ASSETS_TOKEN" | base64 -w0)" clone --depth 1 -q https://github.com/julestheguy/jules-assets.git /tmp/jules-assets
           sudo apt-get update -qq; sudo apt-get install -y -qq ffmpeg python3-numpy python3-pil > /dev/null
           cd w; npm init -y > /dev/null; npm i --silent playwright@1.63.0
           npx playwright install --with-deps chromium > /dev/null 2>&1
