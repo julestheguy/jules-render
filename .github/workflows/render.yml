@@ -6,7 +6,7 @@ on:
       job: { description: id, required: true }
       total: { description: frames, required: true, default: '0' }
       shards: { description: shards, required: true, default: '20' }
-      mode: { description: render or selftest, required: true, default: render }
+      mode: { description: render | selftest | run, required: true, default: render }
 permissions:
   contents: write
 env:
@@ -138,6 +138,41 @@ jobs:
             python3 -c "import numpy, PIL; print('numpy', numpy.__version__, 'PIL', PIL.__version__)"
           } > ../ok.txt
           cd ..; tar cf - ok.txt | $ENC -out result.enc
+      - name: release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create "out-${{ inputs.job }}" result.enc --repo "${{ github.repository }}" --title r --notes ""
+
+  # mode=run: ALL other rendering (review stills, asset/pack sheets, previews, test frames). The bundle holds web/, render.mjs and run.sh; run.sh writes into out/.
+  runjob:
+    needs: plan
+    if: inputs.mode == 'run'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "job-${{ inputs.job }}" }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: unpack
+        run: |
+          mkdir w && $ENC -d -in bundle.enc | tar xz -C w
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$ASSETS_TOKEN" | base64 -w0)" clone --depth 1 -q https://github.com/julestheguy/jules-assets.git /tmp/jules-assets
+          P=$(find /tmp/jules-assets -type f \( -iname '*.glb' -o -iname '*.gltf' \) -size -2k | head -1)
+          if [ -n "$P" ] && head -c 40 "$P" | grep -q git-lfs; then git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$ASSETS_TOKEN" | base64 -w0)" -C /tmp/jules-assets lfs pull; fi
+          ln -sfn /tmp/jules-assets w/web/repo
+      - name: browser
+        working-directory: w
+        run: |
+          npm init -y > /dev/null
+          npm i --silent playwright@1.63.0
+          npx playwright install --with-deps chromium > /dev/null 2>&1
+          sudo apt-get update -qq; sudo apt-get install -y -qq python3-pil > /dev/null
+      - name: run
+        working-directory: w
+        run: |
+          mkdir -p out; export GITHUB_ACTIONS=true
+          bash run.sh > out/run.log 2>&1 || { tail -40 out/run.log; exit 1; }
+          tar cf - -C out . | $ENC -out ../result.enc
       - name: release
         env: { GH_TOKEN: "${{ github.token }}" }
         run: gh release create "out-${{ inputs.job }}" result.enc --repo "${{ github.repository }}" --title r --notes ""
