@@ -171,7 +171,7 @@ jobs:
         working-directory: w
         run: |
           mkdir -p out; export GITHUB_ACTIONS=true
-          bash run.sh > out/run.log 2>&1; echo $? > out/RC   # never fail the job: the log and exit code travel back in the encrypted result (job logs are not readable from the container)
+          RC=0; bash run.sh > out/run.log 2>&1 || RC=$?; echo $RC > out/RC   # never fail the job: the log and exit code travel back in the encrypted result (job logs are not readable from the container)
           tar cf - -C out . | $ENC -out ../result.enc
       - name: release
         env: { GH_TOKEN: "${{ github.token }}" }
