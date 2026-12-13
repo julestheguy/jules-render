@@ -169,6 +169,8 @@ jobs:
           sudo apt-get update -qq; sudo apt-get install -y -qq python3-pil > /dev/null
       - name: run
         working-directory: w
+        env:
+          ROBLOX_API_KEY: ${{ secrets.ROBLOX_API_KEY }}
         run: |
           mkdir -p out; export GITHUB_ACTIONS=true
           RC=0; bash run.sh > out/run.log 2>&1 || RC=$?; echo $RC > out/RC   # never fail the job: the log and exit code travel back in the encrypted result (job logs are not readable from the container)
