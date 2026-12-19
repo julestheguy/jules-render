@@ -147,7 +147,7 @@ jobs:
     needs: plan
     if: inputs.mode == 'run'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
         with: { ref: "job-${{ inputs.job }}" }
