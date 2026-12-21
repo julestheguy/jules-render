@@ -52,6 +52,8 @@ jobs:
           P=$(find /tmp/jules-assets -type f \( -iname '*.glb' -o -iname '*.gltf' \) -size -2k | head -1)
           if [ -n "$P" ] && head -c 40 "$P" | grep -q git-lfs; then git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$ASSETS_TOKEN" | base64 -w0)" -C /tmp/jules-assets lfs pull; fi
           ln -sfn /tmp/jules-assets w/web/repo
+      - uses: actions/cache@v4
+        with: { path: ~/.cache/ms-playwright, key: "pw-1.63.0-${{ runner.os }}" }
       - name: browser
         working-directory: w
         run: |
@@ -160,6 +162,8 @@ jobs:
           P=$(find /tmp/jules-assets -type f \( -iname '*.glb' -o -iname '*.gltf' \) -size -2k | head -1)
           if [ -n "$P" ] && head -c 40 "$P" | grep -q git-lfs; then git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$ASSETS_TOKEN" | base64 -w0)" -C /tmp/jules-assets lfs pull; fi
           ln -sfn /tmp/jules-assets w/web/repo
+      - uses: actions/cache@v4
+        with: { path: ~/.cache/ms-playwright, key: "pw-1.63.0-${{ runner.os }}" }
       - name: browser
         working-directory: w
         run: |
