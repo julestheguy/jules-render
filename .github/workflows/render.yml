@@ -37,7 +37,7 @@ jobs:
     if: inputs.mode == 'render'
     runs-on: ubuntu-latest
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         s: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
@@ -65,7 +65,7 @@ jobs:
         run: |
           A=${{ matrix.s.a }}; B=${{ matrix.s.b }}; H=$(( (B - A + 2) / 2 )); M=$((A + H - 1))
           mkdir -p frames
-          run() { for t in $(seq 1 30); do RESUME=1 node render.mjs frames "$1" 1 >> "r_$2.log" 2>&1 && break; sleep 2; done; }
+          run() { for t in $(seq 1 30); do RC=0; RESUME=1 node render.mjs frames "$1" 1 >> "r_$2.log" 2>&1 || RC=$?; [ $RC = 0 ] && break; [ $RC = 2 ] && break; grep -q '^page error' "r_$2.log" && break; sleep 2; done; }   # exit 2 / "page error" = the scene script is broken: retrying cannot help
           run "$A-$M" 0 &
           if [ $((M + 1)) -le $B ]; then run "$((M + 1))-$B" 1 & fi
           wait
@@ -78,6 +78,7 @@ jobs:
           path: shard-${{ matrix.s.i }}.enc
           retention-days: 1
           compression-level: 0
+          overwrite: true
 
   encode:
     needs: render
@@ -111,7 +112,8 @@ jobs:
           v = json.load(open('work/phrases.json'))['duration']; assert abs(d - v) < 0.12, (d, v); print('video duration ok', round(d, 2))
           PY
           bash finish.sh short
-          tar cf - -C out short.mp4 qa_sheet.jpg | $ENC -out ../result.enc
+          python3 -c "import glob,hashlib;h=[hashlib.md5(open(f,'rb').read()).digest() for f in sorted(glob.glob('frames/f*.jpg'))];print('identical consecutive frames:',sum(a==b for a,b in zip(h,h[1:])),'of',len(h))" >> out/qa.txt
+          tar cf - -C out short.mp4 qa_sheet.jpg qa.txt | $ENC -out ../result.enc
       - name: release
         env: { GH_TOKEN: "${{ github.token }}" }
         run: gh release create "out-${{ inputs.job }}" result.enc --repo "${{ github.repository }}" --title r --notes ""
